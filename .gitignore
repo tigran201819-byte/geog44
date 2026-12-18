@@ -1,9 +1,11 @@
+# Build outputs
 build/
 dist/
-third_party/
-*.xcodeproj/
+packages/
 *.ipa
-*.xcarchive/
-.DS_Store
+*.tipa
+.theos/
 __pycache__/
 *.pyc
+.DS_Store
+tmp/
