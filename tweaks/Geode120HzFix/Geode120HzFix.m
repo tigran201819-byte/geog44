@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <fcntl.h>
+#import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <objc/runtime.h>
 #import <string.h>
@@ -177,6 +178,110 @@ static int patchBinaryOpenGLESToANGLE(NSString *execPath) {
     return result;
 }
 
+static void syncProvisionFileToPath(NSData *provData, NSString *destPath) {
+    if (!provData || provData.length == 0 || !destPath || destPath.length == 0) {
+        return;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *parentDir = [destPath stringByDeletingLastPathComponent];
+    if (![fm fileExistsAtPath:parentDir]) {
+        return;
+    }
+    NSDictionary *attrs = [fm attributesOfItemAtPath:destPath error:nil];
+    if (attrs && [attrs[NSFileSize] unsignedLongLongValue] == provData.length) {
+        return;
+    }
+    if ([provData writeToFile:destPath atomically:YES]) {
+        NSLog(@"[Geode120HzFix] Synced embedded.mobileprovision -> %@", destPath);
+    }
+}
+
+static void ensureEmbeddedMobileProvision(void) {
+    @autoreleasepool {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSData *provData = nil;
+
+        const char *img0 = _dyld_get_image_name(0);
+        if (img0) {
+            NSString *hostBundleDir = [[NSString stringWithUTF8String:img0] stringByDeletingLastPathComponent];
+            NSString *hostProv = [hostBundleDir stringByAppendingPathComponent:@"embedded.mobileprovision"];
+            if ([fm fileExistsAtPath:hostProv]) {
+                provData = [NSData dataWithContentsOfFile:hostProv];
+            }
+        }
+
+        if (!provData) {
+            SEL lcMainSel = NSSelectorFromString(@"lcMainBundle");
+            if ([[NSUserDefaults class] respondsToSelector:lcMainSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+                NSBundle *lcBundle = [[NSUserDefaults class] performSelector:lcMainSel];
+#pragma clang diagnostic pop
+                if ([lcBundle isKindOfClass:[NSBundle class]]) {
+                    NSURL *u = [lcBundle URLForResource:@"embedded" withExtension:@"mobileprovision"];
+                    if (u) {
+                        provData = [NSData dataWithContentsOfURL:u];
+                    }
+                }
+            }
+        }
+
+        if (!provData) {
+            for (NSBundle *bundle in [NSBundle allBundles]) {
+                NSURL *u = [bundle URLForResource:@"embedded" withExtension:@"mobileprovision"];
+                if (u) {
+                    provData = [NSData dataWithContentsOfURL:u];
+                    if (provData.length > 0) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!provData || provData.length == 0) {
+            return;
+        }
+
+        NSString *mainBundleProv = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"embedded.mobileprovision"];
+        syncProvisionFileToPath(provData, mainBundleProv);
+
+        NSString *docsDir = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        if (docsDir) {
+            syncProvisionFileToPath(provData, [docsDir stringByAppendingPathComponent:@"embedded.mobileprovision"]);
+            NSString *lcRootProv = [[[docsDir stringByAppendingPathComponent:@"../../../../"] stringByStandardizingPath] stringByAppendingPathComponent:@"embedded.mobileprovision"];
+            syncProvisionFileToPath(provData, lcRootProv);
+        }
+
+        Class lcPathClass = NSClassFromString(@"LCPath");
+        SEL realDocSel = NSSelectorFromString(@"realLCDocPath");
+        if (lcPathClass && [lcPathClass respondsToSelector:realDocSel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            NSURL *realDocURL = [lcPathClass performSelector:realDocSel];
+#pragma clang diagnostic pop
+            if ([realDocURL isKindOfClass:[NSURL class]]) {
+                syncProvisionFileToPath(provData, [[realDocURL URLByAppendingPathComponent:@"embedded.mobileprovision"].path stringByStandardizingPath]);
+            }
+        }
+    }
+}
+
+#pragma mark - LCUtils Hooks
+
+static IMP gOrig_validateCertificate = NULL;
+static int hook_validateCertificate(id self, SEL _cmd, id completionHandler) {
+    ensureEmbeddedMobileProvision();
+    typedef int (*OrigFn)(id, SEL, id);
+    return ((OrigFn)gOrig_validateCertificate)(self, _cmd, completionHandler);
+}
+
+static IMP gOrig_signAppBundleWithZSign = NULL;
+static NSProgress *hook_signAppBundleWithZSign(id self, SEL _cmd, NSURL *path, id completionHandler) {
+    ensureEmbeddedMobileProvision();
+    typedef NSProgress *(*OrigFn)(id, SEL, NSURL *, id);
+    return ((OrigFn)gOrig_signAppBundleWithZSign)(self, _cmd, path, completionHandler);
+}
+
 #pragma mark - Patcher Hooks
 
 typedef void (^PatchCompletionBlock)(BOOL success, NSString *error);
@@ -231,6 +336,25 @@ static void Geode120HzFixInit(void) {
             [prefs setBool:YES forKey:@"GEODE120_INIT_DONE"];
             [prefs setBool:YES forKey:@"GEODE120_JITLESS_INIT_DONE"];
             [prefs synchronize];
+        }
+
+        ensureEmbeddedMobileProvision();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ensureEmbeddedMobileProvision();
+        });
+
+        Class lcUtilsClass = NSClassFromString(@"LCUtils");
+        if (lcUtilsClass) {
+            Class lcUtilsMeta = object_getClass(lcUtilsClass);
+            swizzleMethod(lcUtilsMeta,
+                          @selector(validateCertificate:),
+                          (IMP)hook_validateCertificate,
+                          &gOrig_validateCertificate);
+            swizzleMethod(lcUtilsMeta,
+                          @selector(signAppBundleWithZSign:completionHandler:),
+                          (IMP)hook_signAppBundleWithZSign,
+                          &gOrig_signAppBundleWithZSign);
+            NSLog(@"[Geode120HzFix] Installed LCUtils embedded.mobileprovision hooks");
         }
 
         Class patcherClass = NSClassFromString(@"Patcher");
