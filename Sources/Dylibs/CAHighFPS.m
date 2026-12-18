@@ -4,10 +4,6 @@
 #import <objc/runtime.h>
 #import <stdatomic.h>
 
-#ifndef ENABLE_TRIPLE_BUFFERING
-#define ENABLE_TRIPLE_BUFFERING 1
-#endif
-
 static atomic_bool gAppInBackground = false;
 
 static BOOL swizzleMethod(Class cls, SEL sel, IMP replacement, IMP *outOrig) {
@@ -84,13 +80,11 @@ static void hook_DL_setPaused(id self, SEL _cmd, BOOL paused) {
     if (!gOrig_DL_setPaused) {
         return;
     }
-    // Keep rendering active in foreground, but allow OS pause in background
-    // so iOS 27 does not thermally throttle or watchdog-kill the process.
     BOOL effectivePaused = (paused && atomic_load(&gAppInBackground)) ? YES : NO;
     ((OrigFn)gOrig_DL_setPaused)(self, _cmd, effectivePaused);
 }
 
-#pragma mark - CADynamicFrameRateSource Hooks (Private CoreAnimation Class)
+#pragma mark - CADynamicFrameRateSource Hooks (iOS 27 safe)
 
 static IMP gOrig_DFRS_setPreferredFrameRateRange = NULL;
 static void hook_DFRS_setPreferredFrameRateRange(id self, SEL _cmd, CAFrameRateRange range) {
@@ -113,7 +107,6 @@ static void hook_DFRS_setPaused(id self, SEL _cmd, BOOL paused) {
 
 #pragma mark - CAMetalLayer Triple Buffering (ANGLE Metal Backend)
 
-#if ENABLE_TRIPLE_BUFFERING
 static IMP gOrig_MetalLayer_init = NULL;
 static id hook_MetalLayer_init(id self, SEL _cmd) {
     typedef id (*OrigFn)(id, SEL);
@@ -132,7 +125,6 @@ static void hook_MetalLayer_setMaxDrawables(id self, SEL _cmd, NSUInteger count)
         ((OrigFn)gOrig_MetalLayer_setMaxDrawables)(self, _cmd, clamped);
     }
 }
-#endif
 
 __attribute__((constructor))
 static void CAHighFPSInit(void) {
@@ -181,7 +173,6 @@ static void CAHighFPSInit(void) {
                       (IMP)hook_DL_setPaused,
                       &gOrig_DL_setPaused);
 
-        // Runtime-guarded for iOS 27 Beta 2 compatibility
         Class dfrsClass = NSClassFromString(@"CADynamicFrameRateSource");
         if (dfrsClass) {
             if (@available(iOS 15.0, *)) {
@@ -196,7 +187,6 @@ static void CAHighFPSInit(void) {
                           &gOrig_DFRS_setPaused);
         }
 
-#if ENABLE_TRIPLE_BUFFERING
         Class metalLayerClass = NSClassFromString(@"CAMetalLayer");
         if (metalLayerClass) {
             swizzleMethod(metalLayerClass,
@@ -208,7 +198,7 @@ static void CAHighFPSInit(void) {
                           (IMP)hook_MetalLayer_setMaxDrawables,
                           &gOrig_MetalLayer_setMaxDrawables);
         }
-#endif
-        NSLog(@"[CAHighFPS] Initialized 120Hz ProMotion hooks (triple_buffering=%d)", ENABLE_TRIPLE_BUFFERING);
+
+        NSLog(@"[CAHighFPS] Initialized 120Hz ProMotion + CAMetalLayer triple buffering");
     }
 }

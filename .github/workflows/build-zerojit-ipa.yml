@@ -1,0 +1,135 @@
+name: Build GeodeZeroJIT 120Hz IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish GeodeZeroJIT-120Hz-iOS27.ipa to GitHub Releases"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build GeodeZeroJIT IPA (macOS Xcode)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Build official TulipHook static arm64 iOS library
+        run: |
+          git clone --depth=1 https://github.com/geode-sdk/TulipHook.git third_party/TulipHook-src
+          cmake -S third_party/TulipHook-src -B build/tulip \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTULIP_BUILD_DYNAMIC=OFF \
+            -DTULIP_DONT_BUILD_TESTS=ON
+          cmake --build build/tulip --parallel 4
+
+          mkdir -p third_party/tuliphook/lib third_party/tuliphook/include
+          find build/tulip -name "*.a" -exec cp {} third_party/tuliphook/lib/ \;
+          cp -R third_party/TulipHook-src/include/* third_party/tuliphook/include/
+          for inc in build/tulip/_deps/*-src/include; do
+            if [[ -d "$inc" ]]; then
+              cp -R "$inc/"* third_party/tuliphook/include/
+            fi
+          done
+          ls -la third_party/tuliphook/lib
+
+      - name: Download ANGLEGLKit 120Hz Metal frameworks
+        run: |
+          mkdir -p third_party/angle
+          curl -fsSL "https://github.com/khanhduytran0/ANGLEGLKit/releases/download/1.0/ANGLEGLKit.zip" -o third_party/ANGLEGLKit.zip
+          unzip -q third_party/ANGLEGLKit.zip -d third_party/angle
+          ls -la third_party/angle
+
+      - name: Generate Xcode project and build
+        run: |
+          xcodegen generate
+          STATIC_LIBS=$(find third_party/tuliphook/lib -name "*.a" | sort | tr '\n' ' ')
+          echo "Linking static libs: $STATIC_LIBS"
+          xcodebuild \
+            -project GeodeZeroJIT.xcodeproj \
+            -scheme GeodeZeroJIT \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            SYMROOT="$PWD/build/sym" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            OTHER_LDFLAGS="\$(inherited) -lz -lc++ $STATIC_LIBS" \
+            build
+
+      - name: Assemble BundledFrameworks and package IPA
+        run: |
+          APP_DIR="$PWD/build/sym/Release-iphoneos/GeodeZeroJIT.app"
+          SYM_DIR="$PWD/build/sym/Release-iphoneos"
+          mkdir -p "$APP_DIR/BundledFrameworks" build/ipa/Payload dist
+
+          cp "$SYM_DIR/CAHighFPS.dylib" "$APP_DIR/BundledFrameworks/"
+          cp "$SYM_DIR/GeodeBoot.dylib" "$APP_DIR/BundledFrameworks/"
+          cp -R third_party/angle/ANGLEGLKit.framework "$APP_DIR/BundledFrameworks/"
+          cp -R third_party/angle/libEGL.framework "$APP_DIR/BundledFrameworks/"
+          cp -R third_party/angle/libGLESv2.framework "$APP_DIR/BundledFrameworks/"
+
+          chmod +x "$APP_DIR/GeodeZeroJIT" \
+            "$APP_DIR/BundledFrameworks/CAHighFPS.dylib" \
+            "$APP_DIR/BundledFrameworks/GeodeBoot.dylib" \
+            "$APP_DIR/BundledFrameworks/ANGLEGLKit.framework/ANGLEGLKit" \
+            "$APP_DIR/BundledFrameworks/libEGL.framework/libEGL" \
+            "$APP_DIR/BundledFrameworks/libGLESv2.framework/libGLESv2"
+
+          codesign --force --sign - "$APP_DIR/BundledFrameworks/CAHighFPS.dylib"
+          codesign --force --sign - "$APP_DIR/BundledFrameworks/GeodeBoot.dylib"
+          codesign --force --sign - "$APP_DIR/BundledFrameworks/ANGLEGLKit.framework"
+          codesign --force --sign - "$APP_DIR/BundledFrameworks/libEGL.framework"
+          codesign --force --sign - "$APP_DIR/BundledFrameworks/libGLESv2.framework"
+          codesign --force --sign - "$APP_DIR"
+
+          cp -R "$APP_DIR" build/ipa/Payload/
+          (cd build/ipa && zip -qry "$OLDPWD/dist/GeodeZeroJIT-120Hz-iOS27.ipa" Payload)
+
+      - name: Verify built IPA
+        run: |
+          python3 scripts/verify_zerojit_ipa.py dist/GeodeZeroJIT-120Hz-iOS27.ipa
+
+      - name: Upload GitHub Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GeodeZeroJIT-120Hz-iOS27
+          path: dist/GeodeZeroJIT-120Hz-iOS27.ipa
+
+      - name: Publish GitHub Release (ZeroJIT)
+        if: github.event_name == 'push' || inputs.create_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest-120hz --yes >/dev/null 2>&1 || true
+          NOTES="Оригинальный установщик Geode ZeroJIT (БЕЗ JIT) под GD 2.2091 + Geode v6.1.0+ + 120 Гц ProMotion + LiveContainer + iOS 27 Beta 2. Commit: ${GITHUB_SHA}."
+          if gh release view zerojit-120hz >/dev/null 2>&1; then
+            gh release upload zerojit-120hz dist/GeodeZeroJIT-120Hz-iOS27.ipa --clobber
+            gh release edit zerojit-120hz --notes "$NOTES"
+          else
+            gh release create zerojit-120hz dist/GeodeZeroJIT-120Hz-iOS27.ipa \
+              --title "Geode ZeroJIT 120Hz (iOS 27 + LiveContainer)" \
+              --notes "$NOTES"
+          fi

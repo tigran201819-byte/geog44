@@ -1,0 +1,78 @@
+name: GeodeZeroJIT
+
+options:
+  bundleIdPrefix: com.geodezerojit
+  deploymentTarget:
+    iOS: "15.0"
+  minimumXcodeGenVersion: "2.38.0"
+
+settings:
+  base:
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    CLANG_ENABLE_OBJC_ARC: YES
+
+targets:
+  CAHighFPS:
+    type: library.dynamic
+    platform: iOS
+    sources:
+      - path: Sources/Dylibs/CAHighFPS.m
+    settings:
+      base:
+        PRODUCT_NAME: CAHighFPS
+        EXECUTABLE_PREFIX: ""
+        EXECUTABLE_EXTENSION: dylib
+        LD_DYLIB_INSTALL_NAME: "@rpath/CAHighFPS.dylib"
+        SKIP_INSTALL: YES
+    dependencies:
+      - sdk: Foundation.framework
+      - sdk: UIKit.framework
+      - sdk: QuartzCore.framework
+
+  GeodeBoot:
+    type: library.dynamic
+    platform: iOS
+    sources:
+      - path: Sources/Dylibs/GeodeBoot.m
+    settings:
+      base:
+        PRODUCT_NAME: GeodeBoot
+        EXECUTABLE_PREFIX: ""
+        EXECUTABLE_EXTENSION: dylib
+        LD_DYLIB_INSTALL_NAME: "@rpath/GeodeBoot.dylib"
+        SKIP_INSTALL: YES
+    dependencies:
+      - sdk: Foundation.framework
+      - sdk: UIKit.framework
+
+  GeodeZeroJIT:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/App
+    settings:
+      base:
+        PRODUCT_NAME: GeodeZeroJIT
+        PRODUCT_BUNDLE_IDENTIFIER: com.geodezerojit.installer
+        INFOPLIST_FILE: Resources/Info.plist
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/third_party/tuliphook/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(SRCROOT)/third_party/tuliphook/lib"
+        OTHER_LDFLAGS:
+          - "-lz"
+          - "-lc++"
+    dependencies:
+      - target: CAHighFPS
+        embed: false
+      - target: GeodeBoot
+        embed: false
+      - sdk: Foundation.framework
+      - sdk: UIKit.framework
+      - sdk: UniformTypeIdentifiers.framework
