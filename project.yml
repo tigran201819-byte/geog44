@@ -71,8 +71,10 @@ targets:
     dependencies:
       - target: CAHighFPS
         embed: false
+        link: false
       - target: GeodeBoot
         embed: false
+        link: false
       - sdk: Foundation.framework
       - sdk: UIKit.framework
       - sdk: UniformTypeIdentifiers.framework

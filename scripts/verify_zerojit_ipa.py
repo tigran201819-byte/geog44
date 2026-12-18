@@ -12,6 +12,8 @@ from pathlib import Path
 MH_MAGIC_64 = 0xFEEDFACF
 FAT_MAGIC = 0xCAFEBABE
 FAT_CIGAM = 0xBEBAFECA
+LC_LOAD_DYLIB = 0x0C
+LC_LOAD_WEAK_DYLIB = 0x80000018
 
 REQUIRED_BUNDLED = (
     "BundledFrameworks/CAHighFPS.dylib",
@@ -42,6 +44,30 @@ def assert_macho(data: bytes, label: str) -> None:
     magic = struct.unpack_from("<I", data, 0)[0]
     if magic not in (MH_MAGIC_64, FAT_MAGIC, FAT_CIGAM):
         raise RuntimeError(f"{label} has unexpected Mach-O magic 0x{magic:08x}")
+
+
+def assert_system_only_dylibs(data: bytes, label: str) -> None:
+    if len(data) < 32:
+        raise RuntimeError(f"{label} is too small")
+    magic = struct.unpack_from("<I", data, 0)[0]
+    if magic != MH_MAGIC_64:
+        raise RuntimeError(f"{label} is not 64-bit Mach-O (0x{magic:08x})")
+    ncmds, sizeofcmds = struct.unpack_from("<II", data, 16)
+    header_end = 32 + sizeofcmds
+    if header_end > len(data):
+        raise RuntimeError(f"{label} Mach-O header truncated")
+    off = 32
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        if cmd in (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB):
+            name_off = struct.unpack_from("<I", data, off + 8)[0]
+            end = data.find(b"\x00", off + name_off, off + cmdsize)
+            if end == -1:
+                end = off + cmdsize
+            dylib = data[off + name_off : end].decode("utf-8", errors="replace")
+            if not (dylib.startswith("/System/Library/") or dylib.startswith("/usr/lib/")):
+                raise RuntimeError(f"{label} links non-system dylib: {dylib}")
+        off += cmdsize
 
 
 def main() -> int:
@@ -77,11 +103,13 @@ def main() -> int:
         exec_full = app_prefix + exec_name
         if exec_full not in name_set:
             raise RuntimeError(f"Missing executable: {exec_full}")
-        assert_macho(zf.read(exec_full), exec_full)
+        exec_bytes = zf.read(exec_full)
+        assert_macho(exec_bytes, exec_full)
+        assert_system_only_dylibs(exec_bytes, exec_full)
         exec_mode = (zf.getinfo(exec_full).external_attr >> 16) & 0o777
         if exec_mode and (exec_mode & 0o111) == 0:
             raise RuntimeError(f"Executable {exec_full} lacks execute bit: {oct(exec_mode)}")
-        print(f"[verify] Main executable ({exec_full}): OK")
+        print(f"[verify] Main executable ({exec_full}, system dylibs only): OK")
 
         for rel in REQUIRED_BUNDLED:
             full = app_prefix + rel
