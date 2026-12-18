@@ -267,6 +267,11 @@ def main() -> int:
         copied_fws = copy_angle_frameworks(app_dir)
         print(f"[patch] Copied ANGLE frameworks into Frameworks/: {copied_fws}")
 
+        for jit_file in app_dir.rglob("*.js"):
+            if "jit" in jit_file.name.lower():
+                jit_file.unlink()
+                print(f"[patch] Removed JIT script: {jit_file.relative_to(app_dir)}")
+
         cahighfps_dst = frameworks_dir / "CAHighFPS.dylib"
         fix_dylib_dst = frameworks_dir / "Geode120HzFix.dylib"
         shutil.copy2(cahighfps_src, cahighfps_dst)
